@@ -1,0 +1,191 @@
+name: Vercel Deploy Status
+
+on:
+  schedule:
+    # Runs every Monday at 11:00 UTC
+    - cron: '0 11 * * 1'
+  workflow_dispatch:
+    inputs:
+      projects:
+        description: 'Comma-separated Vercel project names. Empty = all from config.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  check-vercel:
+    name: Check Vercel Deployments
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Only run if VERCEL_TOKEN is configured
+    if: ${{ secrets.VERCEL_TOKEN != '' }}
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests
+
+      - name: Load Vercel config
+        id: vercel-config
+        run: |
+          if [ -f config/vercel.json ]; then
+            PROJECTS=$(jq -r '.projects | join(",")' config/vercel.json)
+            echo "projects=$PROJECTS" >> $GITHUB_OUTPUT
+          else
+            echo "projects=" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Fetch Vercel deployments
+        id: vercel
+        run: |
+          PROJECTS="${{ github.event.inputs.projects || steps.vercel-config.outputs.projects }}"
+          
+          if [ -z "$PROJECTS" ]; then
+            echo "No Vercel projects configured"
+            echo "deployments=[]" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          
+          python scripts/vercel_control.py --json list-projects > /tmp/vercel-projects.json
+          
+          python -c "
+import json, os, sys
+projects_input = '$PROJECTS'.split(',')
+token = os.environ['VERCEL_TOKEN']
+
+# Load all projects from API
+with open('/tmp/vercel-projects.json') as f:
+    all_projects = json.load(f)
+
+# Map project name -> project ID
+project_map = {p['name']: p['id'] for p in all_projects}
+project_map.update({p['id']: p['id'] for p in all_projects})
+
+all_deployments = []
+
+for project_name in projects_input:
+    project_name = project_name.strip()
+    if not project_name:
+        continue
+    
+    project_id = project_map.get(project_name)
+    if not project_id:
+        print(f'Project not found: {project_name}', file=sys.stderr)
+        continue
+    
+    try:
+        import requests
+        headers = {
+            'Authorization': f'Bearer {token}',
+            'Content-Type': 'application/json'
+        }
+        
+        # Get deployments for this project
+        url = f'https://api.vercel.com/v6/deployments'
+        params = {'limit': 10, 'projectId': project_id}
+        response = requests.get(url, headers=headers, params=params, timeout=30)
+        
+        if response.status_code == 200:
+            data = response.json()
+            for d in data.get('deployments', []):
+                d['project'] = project_name
+                d['project_id'] = project_id
+                all_deployments.append(d)
+        else:
+            print(f'Error fetching {project_name}: {response.status_code} - {response.text}', file=sys.stderr)
+    except Exception as e:
+        print(f'Exception for {project_name}: {e}', file=sys.stderr)
+
+with open('data/vercel-${{ github.run_id }}.json', 'w') as f:
+    json.dump({
+        'timestamp': '${{ github.run_id }}',
+        'deployments': all_deployments
+    }, f, indent=2)
+
+print('deployments=' + json.dumps(all_deployments))
+" >> $GITHUB_OUTPUT
+
+      - name: Upload Vercel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vercel-${{ github.run_id }}
+          path: data/vercel-${{ github.run_id }}.json
+          retention-days: 30
+
+      - name: Commit Vercel data
+        if: github.event_name == 'schedule'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          
+          cp data/vercel-${{ github.run_id }}.json data/vercel-latest.json
+          
+          git add data/vercel-latest.json
+          git diff --staged --quiet || git commit -m "chore: update vercel status data [skip ci]"
+          git push
+
+  generate-vercel-summary:
+    name: Generate Vercel Summary
+    needs: check-vercel
+    runs-on: ubuntu-latest
+    if: ${{ secrets.VERCEL_TOKEN != '' }}
+    steps:
+      - name: Download Vercel artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: vercel-${{ github.run_id }}
+          path: data/
+
+      - name: Generate markdown summary
+        run: |
+          python -c "
+import json, glob
+files = glob.glob('data/vercel-*.json')
+if files:
+    with open(files[0]) as f:
+        data = json.load(f)
+    
+    print('# Vercel Deployment Status')
+    print(f'**Run:** {github.run_id}  ')
+    print()
+    
+    by_project = {}
+    for d in data.get('deployments', []):
+        proj = d.get('project', 'unknown')
+        by_project.setdefault(proj, []).append(d)
+    
+    for project, deployments in by_project.items():
+        print(f'## {project}')
+        for d in deployments[:5]:
+            state = d.get('readyState', 'UNKNOWN')
+            url = d.get('url', '')
+            if url:
+                url = f'https://{url}'
+            created = d.get('createdAt', '')[:19].replace('T', ' ')
+            commit = d.get('meta', {}).get('githubCommitSha', '')[:7]
+            print(f'- **{state}** - {created} - {commit} - {url}')
+        print()
+" > vercel-summary.md
+        env:
+          github.run_id: ${{ github.run_id }}
+
+      - name: Upload summary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vercel-summary
+          path: vercel-summary.md
+          retention-days: 30

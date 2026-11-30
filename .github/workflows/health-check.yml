@@ -1,0 +1,140 @@
+name: Health Check
+
+on:
+  schedule:
+    # Runs every Monday at 10:00 UTC (after inventory)
+    - cron: '0 10 * * 1'
+  workflow_dispatch:
+    inputs:
+      repos:
+        description: 'Comma-separated list of repos (owner/repo). Empty = all from config.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  security-events: read
+  checks: read
+  actions: read
+
+jobs:
+  check-health:
+    name: Check Repository Health
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyyaml
+
+      - name: Load repository list
+        id: repo-list
+        run: |
+          python -c "
+import json
+with open('config/repos.json') as f:
+    data = json.load(f)
+repos = [r['full_name'] for r in data['repositories'] if r.get('type') == 'github']
+print('repos=' + ','.join(repos))
+" >> $GITHUB_OUTPUT
+
+      - name: Run health checks
+        id: health
+        run: |
+          python scripts/check_health.py \
+            --repos "${{ github.event.inputs.repos || steps.repo-list.outputs.repos }}" \
+            --output data/health-${{ github.run_id }}.json
+
+      - name: Upload health artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: health-${{ github.run_id }}
+          path: data/health-${{ github.run_id }}.json
+          retention-days: 30
+
+      - name: Commit health data
+        if: github.event_name == 'schedule'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          
+          cp data/health-${{ github.run_id }}.json data/health-latest.json
+          
+          git add data/health-latest.json
+          git diff --staged --quiet || git commit -m "chore: update health check data [skip ci]"
+          git push
+
+  generate-health-summary:
+    name: Generate Health Summary
+    needs: check-health
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download health artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: health-${{ github.run_id }}
+          path: data/
+
+      - name: Generate markdown summary
+        run: |
+          python -c "
+import json, glob
+files = glob.glob('data/health-*.json')
+if files:
+    with open(files[0]) as f:
+        data = json.load(f)
+    
+    print('# Weekly Health Check Report')
+    print(f'**Run:** {github.run_id}  ')
+    print(f'**Date:** {data[\"timestamp\"]}  ')
+    print()
+    
+    for repo in data['repositories']:
+        print(f'## {repo[\"full_name\"]}')
+        
+        # CI Status
+        ci = repo.get('ci_status', {})
+        print(f'- **CI Status:** {ci.get(\"status\", \"unknown\")} ({ci.get(\"last_run\", \"N/A\")})')
+        if ci.get('workflows'):
+            for wf in ci['workflows']:
+                print(f'  - {wf[\"name\"]}: {wf[\"status\"]} ({wf[\"conclusion\"]})')
+        
+        # Dependabot
+        dep = repo.get('dependabot', {})
+        print(f'- **Dependabot Alerts:** {dep.get(\"open\", 0)} open, {dep.get(\"closed\", 0)} closed')
+        if dep.get('alerts'):
+            for alert in dep['alerts'][:3]:
+                print(f'  - {alert[\"package\"]}: {alert[\"severity\"]} ({alert[\"status\"]})')
+        
+        # Security
+        sec = repo.get('security', {})
+        print(f'- **Security Advisories:** {sec.get(\"count\", 0)}')
+        
+        # Branch Protection
+        bp = repo.get('branch_protection', {})
+        print(f'- **Branch Protection:** {bp.get(\"enabled\", \"unknown\")} on {bp.get(\"branch\", \"main\")}')
+        
+        print()
+" > health-summary.md
+        env:
+          github.run_id: ${{ github.run_id }}
+
+      - name: Upload summary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: health-summary
+          path: health-summary.md
+          retention-days: 30

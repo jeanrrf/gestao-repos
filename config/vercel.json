@@ -1,0 +1,17 @@
+{
+  "projects": [
+    "PICFUN",
+    "BETA_ENGINE",
+    "AINEX---FRONTIER-COMPLEX-",
+    "v0-aprendizado-de-maquina",
+    "projeto_mana",
+    "PICFUNV",
+    "New_SENTINNELL-_HUB"
+  ],
+  "settings": {
+    "scope": "jeanrrf",
+    "limit_per_project": 10,
+    "include_preview": true,
+    "include_production": true
+  }
+}

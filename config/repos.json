@@ -1,0 +1,75 @@
+{
+  "repositories": [
+    {
+      "full_name": "jeanrrf/PICFUN",
+      "name": "PICFUN",
+      "type": "github",
+      "default_branch": "main",
+      "description": "Projeto PICFUN",
+      "monitor": true,
+      "local_path": "C:\\Users\\Jean\\scoop\\buckets\\PICFUN"
+    },
+    {
+      "full_name": "jeanrrf/BETA_ENGINE",
+      "name": "BETA_ENGINE",
+      "type": "github",
+      "default_branch": "main",
+      "description": "Beta Engine",
+      "monitor": true,
+      "local_path": "C:\\Users\\Jean\\scoop\\buckets\\BETA_ENGINE"
+    },
+    {
+      "full_name": "jeanrrf/AINEX---FRONTIER-COMPLEX-",
+      "name": "AINEX---FRONTIER-COMPLEX-",
+      "type": "github",
+      "default_branch": "main",
+      "description": "AINEX Frontier Complex",
+      "monitor": true,
+      "local_path": "C:\\Users\\Jean\\OneDrive\\Documentos\\GitHub\\AINEX---FRONTIER-COMPLEX-"
+    },
+    {
+      "full_name": "jeanrrf/v0-aprendizado-de-maquina",
+      "name": "v0-aprendizado-de-maquina",
+      "type": "github",
+      "default_branch": "main",
+      "description": "Aprendizado de Máquina v0",
+      "monitor": true,
+      "local_path": "C:\\Users\\Jean\\scoop\\buckets\\v0-aprendizado-de-maquina"
+    },
+    {
+      "full_name": "jeanrrf/projeto_mana",
+      "name": "projeto_mana",
+      "type": "github",
+      "default_branch": "main",
+      "description": "Projeto Mana",
+      "monitor": true,
+      "local_path": "C:\\Users\\Jean\\scoop\\buckets\\projeto_mana"
+    },
+    {
+      "full_name": "jeanrrf/PICFUNV",
+      "name": "PICFUNV",
+      "type": "github",
+      "default_branch": "main",
+      "description": "PICFUN V",
+      "monitor": true,
+      "local_path": "C:\\Users\\Jean\\scoop\\buckets\\PICFUNV"
+    },
+    {
+      "full_name": "jeanrrf/New_SENTINNELL-_HUB",
+      "name": "New_SENTINNELL-_HUB",
+      "type": "github",
+      "default_branch": "main",
+      "description": "New Sentinell Hub",
+      "monitor": true,
+      "local_path": "C:\\Users\\Jean\\scoop\\buckets\\New_SENTINNELL-_HUB"
+    }
+  ],
+  "settings": {
+    "github_org": "jeanrrf",
+    "inventory_schedule": "0 9 * * 1",
+    "health_check_schedule": "0 10 * * 1",
+    "vercel_schedule": "0 11 * * 1",
+    "report_schedule": "0 12 * * 1",
+    "audit_schedule": "0 8 * * 1"
+  }
+}

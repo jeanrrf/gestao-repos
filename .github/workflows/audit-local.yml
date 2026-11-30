@@ -1,0 +1,255 @@
+name: Audit Local vs Remote Repos
+
+on:
+  schedule:
+    # Runs every Monday at 08:00 UTC (before inventory)
+    - cron: '0 8 * * 1'
+  workflow_dispatch:
+    inputs:
+      only_issues:
+        description: 'Only show repositories with issues'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  audit:
+    name: Audit Local Clones vs GitHub Remotes
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.GH_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install GitHub CLI
+        run: |
+          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | sudo dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | sudo tee /etc/apt/sources.list.d/github-cli.list > /dev/null
+          sudo apt update
+          sudo apt install gh -y
+
+      - name: Configure GitHub CLI
+        run: |
+          echo "${{ secrets.GH_TOKEN }}" | gh auth login --with-token
+
+      - name: Run local vs remote audit
+        id: audit
+        run: |
+          python scripts/audit_local_vs_remote.py \
+            --config config/repos.json \
+            --output data/local-audit-${{ github.run_id }}.json \
+            ${{ github.event.inputs.only_issues && '--only-issues' || '' }}
+
+      - name: Upload audit artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-audit-${{ github.run_id }}
+          path: data/local-audit-${{ github.run_id }}.json
+          retention-days: 30
+
+      - name: Commit audit data
+        if: github.event_name == 'schedule'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          
+          cp data/local-audit-${{ github.run_id }}.json data/local-audit-latest.json
+          
+          git add data/local-audit-latest.json
+          git diff --staged --quiet || git commit -m "chore: update local audit data [skip ci]"
+          git push
+
+  generate-audit-summary:
+    name: Generate Audit Summary
+    needs: audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download audit artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: local-audit-${{ github.run_id }}
+          path: data/
+
+      - name: Generate markdown summary
+        run: |
+          python -c "
+import json, glob, os
+files = glob.glob('data/local-audit-*.json')
+if files:
+    with open(files[0]) as f:
+        data = json.load(f)
+    
+    print('# Local vs Remote Repository Audit')
+    print(f'**Run ID:** {os.environ.get(\"GITHUB_RUN_ID\", \"unknown\")}  ')
+    print(f'**Timestamp:** {data.get(\"timestamp\", \"unknown\")}  ')
+    print()
+    
+    summary = data.get('summary', {})
+    print('## Summary')
+    print(f'- **Total Repos:** {data.get(\"total_repos\", 0)}')
+    print(f'- **Clean & Synced:** {summary.get(\"clean_synced\", 0)}')
+    print(f'- **Behind Remote:** {summary.get(\"behind_remote\", 0)}')
+    print(f'- **Ahead Local:** {summary.get(\"ahead_local\", 0)}')
+    print(f'- **Diverged:** {summary.get(\"diverged\", 0)}')
+    print(f'- **Uncommitted Changes:** {summary.get(\"uncommitted_changes\", 0)}')
+    print(f'- **Missing Local Clone:** {summary.get(\"missing\", 0)}')
+    print(f'- **Not a Git Repo:** {summary.get(\"not_git_repo\", 0)}')
+    print(f'- **Errors:** {summary.get(\"errors\", 0)}')
+    print()
+    
+    print('## Repository Details')
+    for repo in data.get('repositories', []):
+        status = repo.get('status', 'unknown')
+        action = repo.get('recommended_action', 'none')
+        name = repo.get('full_name', 'unknown')
+        
+        if status == 'clean_synced':
+            icon = '✅'
+        elif status in ['missing', 'not_git_repo', 'diverged']:
+            icon = '🔴'
+        elif status in ['behind_remote', 'uncommitted_changes']:
+            icon = '🟡'
+        else:
+            icon = '⚪'
+        
+        print(f'{icon} **{name}** - {status} → {action}')
+        for detail in repo.get('action_details', []):
+            print(f'  - {detail}')
+        print()
+" > audit-summary.md
+        env:
+          GITHUB_RUN_ID: ${{ github.run_id }}
+
+      - name: Upload summary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-summary
+          path: audit-summary.md
+          retention-days: 30
+
+  notify-issues:
+    name: Create Issue for Problems
+    needs: audit
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Download audit artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: local-audit-${{ github.run_id }}
+          path: data/
+
+      - name: Check for issues and create GitHub issue
+        run: |
+          python -c "
+import json, glob, os, subprocess, sys
+files = glob.glob('data/local-audit-*.json')
+if not files:
+    sys.exit(0)
+
+with open(files[0]) as f:
+    data = json.load(f)
+
+issues_found = []
+for repo in data.get('repositories', []):
+    status = repo.get('status', 'unknown')
+    if status not in ['clean_synced']:
+        issues_found.append(repo)
+
+if not issues_found:
+    print('No issues found - all repositories clean and synced')
+    sys.exit(0)
+
+# Create issue body
+body = '''# 🔴 Local Repository Audit - Issues Detected
+
+The weekly audit found repositories that need attention:
+
+| Repository | Status | Recommended Action | Details |
+|------------|--------|-------------------|---------|
+'''
+
+for repo in issues_found:
+    name = repo.get('full_name', 'unknown')
+    status = repo.get('status', 'unknown')
+    action = repo.get('recommended_action', 'none')
+    details = '; '.join(repo.get('action_details', []))
+    body += f'| {name} | {status} | {action} | {details} |\n'
+
+body += f'''
+---
+**Run ID:** {os.environ.get("GITHUB_RUN_ID", "unknown")}
+**Timestamp:** {data.get("timestamp", "unknown")}
+**Total repos checked:** {data.get("total_repos", 0)}
+
+*This issue was created automatically by the audit workflow.*
+'''
+
+# Write issue body to file
+with open('/tmp/audit-issue.md', 'w') as f:
+    f.write(body)
+
+# Create or update issue
+repo_owner = 'jeanrrf'
+repo_name = 'gestao-repos'
+issue_title = f'🔴 Local Repository Audit - {len(issues_found)} repos need attention'
+
+# Check if issue already exists (open)
+result = subprocess.run([
+    'gh', 'issue', 'list',
+    '--repo', f'{repo_owner}/{repo_name}',
+    '--state', 'open',
+    '--label', 'audit',
+    '--json', 'number,title',
+    '--limit', '10'
+], capture_output=True, text=True)
+
+existing_issue = None
+if result.returncode == 0:
+    try:
+        issues = json.loads(result.stdout)
+        for issue in issues:
+            if 'Local Repository Audit' in issue['title']:
+                existing_issue = issue['number']
+                break
+    except:
+        pass
+
+if existing_issue:
+    print(f'Updating existing issue #{existing_issue}')
+    subprocess.run([
+        'gh', 'issue', 'edit', str(existing_issue),
+        '--repo', f'{repo_owner}/{repo_name}',
+        '--title', issue_title,
+        '--body-file', '/tmp/audit-issue.md'
+    ], check=True)
+else:
+    print('Creating new issue')
+    subprocess.run([
+        'gh', 'issue', 'create',
+        '--repo', f'{repo_owner}/{repo_name}',
+        '--title', issue_title,
+        '--body-file', '/tmp/audit-issue.md',
+        '--label', 'audit,automated'
+    ], check=True)
+"
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
