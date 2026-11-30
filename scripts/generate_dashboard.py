@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Generate HTML dashboard and Markdown report from inventory, health, and Vercel data.
+Generate HTML dashboard and Markdown report from inventory, health, Vercel, and audit data.
 """
 
 import argparse
@@ -45,22 +45,27 @@ def get_ci_status_badge(status: str) -> str:
     return f'<span class="badge" style="background-color: {color}">{status.upper()}</span>'
 
 
-def get_severity_badge(severity: str) -> str:
-    """Get HTML badge for severity."""
-    severity_lower = severity.lower() if severity else 'unknown'
-    colors = {
-        'critical': '#dc3545',
-        'high': '#dc3545',
-        'moderate': '#ffa500',
-        'medium': '#ffa500',
-        'low': '#28a745',
+def get_audit_status_badge(status: str) -> str:
+    """Get HTML badge for audit status."""
+    status_colors = {
+        'clean_synced': '#28a745',
+        'missing': '#dc3545',
+        'not_git_repo': '#ffa500',
+        'behind_remote': '#0366d6',
+        'ahead_local': '#6f42c1',
+        'diverged': '#dc3545',
+        'uncommitted_changes': '#ffa500',
+        'sha_mismatch': '#6a737d',
+        'error': '#dc3545',
         'unknown': '#6a737d'
     }
-    color = colors.get(severity_lower, '#6a737d')
-    return f'<span class="badge" style="background-color: {color}">{severity.upper()}</span>'
+    color = status_colors.get(status, '#6a737d')
+    label = status.replace('_', ' ').title()
+    return f'<span class="badge" style="background-color: {color}">{label}</span>'
 
 
-def generate_repo_card(repo: Dict[str, Any], health: Dict[str, Any] = None, vercel: Dict[str, Any] = None) -> str:
+def generate_repo_card(repo: Dict[str, Any], health: Dict[str, Any] = None, 
+                       vercel: Dict[str, Any] = None, audit: Dict[str, Any] = None) -> str:
     """Generate HTML card for a repository."""
     full_name = repo.get('full_name', 'Unknown')
     name = repo.get('name', full_name)
@@ -95,6 +100,21 @@ def generate_repo_card(repo: Dict[str, Any], health: Dict[str, Any] = None, verc
         for d in vercel['deployments']:
             if d.get('project') == name:
                 vercel_deployments.append(d)
+    
+    # Audit data
+    audit_status = 'unknown'
+    audit_action = 'none'
+    audit_details = []
+    local_sha = None
+    remote_sha = None
+    
+    if audit:
+        audit_status = audit.get('status', 'unknown')
+        audit_action = audit.get('recommended_action', 'none')
+        audit_details = audit.get('action_details', [])
+        local_status = audit.get('local_status', {})
+        local_sha = local_status.get('local_head_sha')
+        remote_sha = audit.get('remote_head_sha')
     
     card = f'''
     <div class="repo-card">
@@ -147,12 +167,57 @@ def generate_repo_card(repo: Dict[str, Any], health: Dict[str, Any] = None, verc
                     {'Enabled' if branch_protected else 'Disabled'}
                 </span>
             </div>
+            <div class="health-item">
+                <span class="health-label">Local Sync:</span>
+                {get_audit_status_badge(audit_status)}
+            </div>
         </div>
+        
+        {generate_audit_section(audit) if audit else ''}
         
         {generate_vercel_section(vercel_deployments) if vercel_deployments else ''}
     </div>
     '''
     return card
+
+
+def generate_audit_section(audit: Dict[str, Any]) -> str:
+    """Generate local audit section."""
+    if not audit:
+        return ''
+    
+    local_status = audit.get('local_status', {})
+    local_sha = local_status.get('local_head_sha', 'N/A')[:7] if local_status.get('local_head_sha') else 'N/A'
+    remote_sha = audit.get('remote_head_sha', 'N/A')[:7] if audit.get('remote_head_sha') else 'N/A'
+    action = audit.get('recommended_action', 'none')
+    details = audit.get('action_details', [])
+    
+    html = '<div class="repo-audit"><div class="audit-label">Local Audit</div>'
+    
+    html += f'''
+    <div class="audit-info">
+        <div class="audit-sha">
+            <span class="audit-label">Local:</span>
+            <code>{local_sha}</code>
+        </div>
+        <div class="audit-sha">
+            <span class="audit-label">Remote:</span>
+            <code>{remote_sha}</code>
+        </div>
+    </div>
+    '''
+    
+    if action != 'none':
+        html += f'<div class="audit-action"><strong>Action:</strong> {action.replace("_", " ").title()}</div>'
+    
+    if details:
+        html += '<div class="audit-details"><strong>Details:</strong><ul>'
+        for detail in details:
+            html += f'<li>{detail}</li>'
+        html += '</ul></div>'
+    
+    html += '</div>'
+    return html
 
 
 def generate_vercel_section(deployments: List[Dict[str, Any]]) -> str:
@@ -162,7 +227,7 @@ def generate_vercel_section(deployments: List[Dict[str, Any]]) -> str:
     
     html = '<div class="repo-vercel"><div class="vercel-label">Vercel Deployments</div>'
     for d in deployments[:3]:
-        state = d.get('state', 'UNKNOWN')
+        state = d.get('readyState', d.get('state', 'UNKNOWN'))
         url = d.get('url', '')
         created = format_date(d.get('createdAt', ''))
         commit = d.get('meta', {}).get('githubCommitSha', '')[:7]
@@ -186,7 +251,8 @@ def generate_vercel_section(deployments: List[Dict[str, Any]]) -> str:
     return html
 
 
-def generate_html_dashboard(inventory: Dict[str, Any], health: Dict[str, Any], vercel: Dict[str, Any]) -> str:
+def generate_html_dashboard(inventory: Dict[str, Any], health: Dict[str, Any], 
+                           vercel: Dict[str, Any], audit: Dict[str, Any]) -> str:
     """Generate complete HTML dashboard."""
     
     # Create lookup maps
@@ -196,6 +262,10 @@ def generate_html_dashboard(inventory: Dict[str, Any], health: Dict[str, Any], v
         for d in vercel['deployments']:
             proj = d.get('project', '')
             vercel_map.setdefault(proj, []).append(d)
+    audit_map = {}
+    if audit and audit.get('repositories'):
+        for r in audit['repositories']:
+            audit_map[r['full_name']] = r
     
     # Generate repo cards
     repo_cards = []
@@ -205,14 +275,21 @@ def generate_html_dashboard(inventory: Dict[str, Any], health: Dict[str, Any], v
         full_name = repo.get('full_name', '')
         repo_health = health_map.get(full_name)
         repo_vercel = {'deployments': vercel_map.get(repo.get('name', ''), [])}
-        repo_cards.append(generate_repo_card(repo, repo_health, repo_vercel))
+        repo_audit = audit_map.get(full_name)
+        repo_cards.append(generate_repo_card(repo, repo_health, repo_vercel, repo_audit))
     
     # Summary stats
-    total_repos = len([r for r in inventory.get('repositories', []) if not r.get('error')])
-    total_issues = sum(r.get('open_issues_count', 0) for r in inventory.get('repositories', []) if not r.get('error'))
-    total_prs = sum(r.get('open_prs_count', 0) for r in inventory.get('repositories', []) if not r.get('error'))
+    valid_repos = [r for r in inventory.get('repositories', []) if not r.get('error')]
+    total_repos = len(valid_repos)
+    total_issues = sum(r.get('open_issues_count', 0) for r in valid_repos)
+    total_prs = sum(r.get('open_prs_count', 0) for r in valid_repos)
     healthy_ci = sum(1 for r in health_map.values() if r.get('ci_status', {}).get('status') == 'success')
     dependabot_total = sum(r.get('dependabot', {}).get('open', 0) for r in health_map.values())
+    
+    # Audit summary
+    audit_summary = {'clean_synced': 0, 'issues': 0}
+    if audit and audit.get('summary'):
+        audit_summary = audit['summary']
     
     timestamp = inventory.get('timestamp', datetime.utcnow().isoformat() + 'Z')
     
@@ -253,6 +330,10 @@ def generate_html_dashboard(inventory: Dict[str, Any], health: Dict[str, Any], v
                 <div class="summary-value">{dependabot_total}</div>
                 <div class="summary-label">Dependabot Alerts</div>
             </div>
+            <div class="summary-card">
+                <div class="summary-value">{audit_summary.get('clean_synced', 0)}/{total_repos}</div>
+                <div class="summary-label">Synced Locally</div>
+            </div>
         </div>
         
         <div class="repo-grid">
@@ -270,15 +351,22 @@ def generate_html_dashboard(inventory: Dict[str, Any], health: Dict[str, Any], v
     return html
 
 
-def generate_markdown_report(inventory: Dict[str, Any], health: Dict[str, Any], vercel: Dict[str, Any]) -> str:
+def generate_markdown_report(inventory: Dict[str, Any], health: Dict[str, Any], 
+                            vercel: Dict[str, Any], audit: Dict[str, Any]) -> str:
     """Generate Markdown report."""
     health_map = {r['full_name']: r for r in health.get('repositories', [])} if health else {}
+    audit_map = {}
+    if audit and audit.get('repositories'):
+        for r in audit['repositories']:
+            audit_map[r['full_name']] = r
     
     timestamp = inventory.get('timestamp', datetime.utcnow().isoformat() + 'Z')
     
+    valid_repos = [r for r in inventory.get('repositories', []) if not r.get('error')]
+    
     md = f'''# Weekly Repository Report
 **Generated:** {format_date(timestamp)}  
-**Repositories:** {len([r for r in inventory.get('repositories', []) if not r.get('error')])}
+**Repositories:** {len(valid_repos)}
 
 ---
 
@@ -286,11 +374,12 @@ def generate_markdown_report(inventory: Dict[str, Any], health: Dict[str, Any], 
 
 | Metric | Value |
 |--------|-------|
-| Total Repositories | {len([r for r in inventory.get('repositories', []) if not r.get('error')])} |
-| Open Issues | {sum(r.get('open_issues_count', 0) for r in inventory.get('repositories', []) if not r.get('error'))} |
-| Open PRs | {sum(r.get('open_prs_count', 0) for r in inventory.get('repositories', []) if not r.get('error'))} |
+| Total Repositories | {len(valid_repos)} |
+| Open Issues | {sum(r.get('open_issues_count', 0) for r in valid_repos)} |
+| Open PRs | {sum(r.get('open_prs_count', 0) for r in valid_repos)} |
 | Healthy CI | {sum(1 for r in health_map.values() if r.get('ci_status', {}).get('status') == 'success')} / {len(health_map)} |
 | Dependabot Alerts (Open) | {sum(r.get('dependabot', {}).get('open', 0) for r in health_map.values())} |
+| Local Sync Status | {audit.get('summary', {}).get('clean_synced', 0)}/{len(valid_repos)} synced |
 
 ---
 
@@ -319,6 +408,11 @@ def generate_markdown_report(inventory: Dict[str, Any], health: Dict[str, Any], 
         dependabot_open = repo_health.get('dependabot', {}).get('open', 0)
         branch_protected = repo_health.get('branch_protection', {}).get('enabled', False)
         
+        repo_audit = audit_map.get(full_name, {})
+        audit_status = repo_audit.get('status', 'unknown')
+        audit_action = repo_audit.get('recommended_action', 'none')
+        audit_details = repo_audit.get('action_details', [])
+        
         md += f'''### [{name}]({url}) (`{full_name}`)
 
 - **Default Branch:** {default_branch}
@@ -334,9 +428,17 @@ def generate_markdown_report(inventory: Dict[str, Any], health: Dict[str, Any], 
 - Dependabot Alerts: {dependabot_open} open
 - Branch Protection: {'✅ Enabled' if branch_protected else '❌ Disabled'}
 
----
-
+**Local Audit:**
+- Status: {audit_status.replace('_', ' ').title()}
+- Action: {audit_action.replace('_', ' ').title() if audit_action != 'none' else 'None needed'}
 '''
+        
+        if audit_details:
+            md += '\n- Details:\n'
+            for detail in audit_details:
+                md += f'  - {detail}\n'
+        
+        md += '\n---\n\n'
     
     # Vercel section
     if vercel and vercel.get('deployments'):
@@ -349,12 +451,29 @@ def generate_markdown_report(inventory: Dict[str, Any], health: Dict[str, Any], 
         for project, deployments in by_project.items():
             md += f'### {project}\n\n'
             for d in deployments[:5]:
-                state = d.get('state', 'UNKNOWN')
+                state = d.get('readyState', d.get('state', 'UNKNOWN'))
                 url = d.get('url', '')
                 created = format_date(d.get('createdAt', ''))
                 commit = d.get('meta', {}).get('githubCommitSha', '')[:7]
                 md += f'- **{state}** - {created} - `{commit}` - https://{url}\n'
             md += '\n'
+    
+    # Audit summary section
+    if audit and audit.get('summary'):
+        md += '\n## Local Audit Summary\n\n'
+        summary = audit['summary']
+        md += f'''| Status | Count |
+|--------|-------|
+| Clean & Synced | {summary.get('clean_synced', 0)} |
+| Missing Local Clone | {summary.get('missing', 0)} |
+| Not a Git Repo | {summary.get('not_git_repo', 0)} |
+| Behind Remote | {summary.get('behind_remote', 0)} |
+| Ahead of Remote | {summary.get('ahead_local', 0)} |
+| Diverged | {summary.get('diverged', 0)} |
+| Uncommitted Changes | {summary.get('uncommitted_changes', 0)} |
+| Errors | {summary.get('errors', 0)} |
+
+'''
     
     return md
 
@@ -364,6 +483,7 @@ def main():
     parser.add_argument('--inventory', required=True, help='Inventory JSON file')
     parser.add_argument('--health', required=True, help='Health JSON file')
     parser.add_argument('--vercel', required=True, help='Vercel JSON file')
+    parser.add_argument('--audit', help='Audit JSON file (optional)')
     parser.add_argument('--output', required=True, help='Output HTML file')
     parser.add_argument('--report', help='Output Markdown report file')
     
@@ -373,6 +493,7 @@ def main():
     inventory = load_json(args.inventory)
     health = load_json(args.health)
     vercel = load_json(args.vercel)
+    audit = load_json(args.audit) if args.audit else None
     
     if not inventory:
         print(f"Error: Could not load inventory from {args.inventory}")
@@ -386,8 +507,12 @@ def main():
         print(f"Warning: Could not load vercel from {args.vercel}")
         vercel = {}
     
+    if args.audit and not audit:
+        print(f"Warning: Could not load audit from {args.audit}")
+        audit = None
+    
     # Generate HTML dashboard
-    html = generate_html_dashboard(inventory, health, vercel)
+    html = generate_html_dashboard(inventory, health, vercel, audit)
     
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     with open(args.output, 'w') as f:
@@ -396,7 +521,7 @@ def main():
     
     # Generate Markdown report
     if args.report:
-        md = generate_markdown_report(inventory, health, vercel)
+        md = generate_markdown_report(inventory, health, vercel, audit)
         Path(args.report).parent.mkdir(parents=True, exist_ok=True)
         with open(args.report, 'w') as f:
             f.write(md)
