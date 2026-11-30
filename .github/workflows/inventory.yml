@@ -2,7 +2,6 @@ name: Weekly Inventory
 
 on:
   schedule:
-    # Runs every Monday at 09:00 UTC
     - cron: '0 9 * * 1'
   workflow_dispatch:
     inputs:
@@ -64,15 +63,12 @@ print('repos=' + ','.join(repos))
           path: data/inventory-${{ github.run_id }}.json
           retention-days: 30
 
-      - name: Commit inventory to repo (optional)
+      - name: Commit inventory to repo
         if: github.event_name == 'schedule'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          
-          # Copy latest inventory to fixed name for dashboard
           cp data/inventory-${{ github.run_id }}.json data/inventory-latest.json
-          
           git add data/inventory-latest.json
           git diff --staged --quiet || git commit -m "chore: update inventory data [skip ci]"
           git push
