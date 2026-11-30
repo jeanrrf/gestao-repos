@@ -4,11 +4,6 @@ on:
   schedule:
     - cron: '0 9 * * 1'
   workflow_dispatch:
-    inputs:
-      repos:
-        description: 'Comma-separated list of repos to inventory (owner/repo). Empty = all from config.'
-        required: false
-        type: string
 
 permissions:
   contents: write
