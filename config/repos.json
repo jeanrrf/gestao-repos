@@ -62,6 +62,15 @@
       "description": "New Sentinell Hub",
       "monitor": true,
       "local_path": "C:\\Users\\Jean\\scoop\\buckets\\New_SENTINNELL-_HUB"
+    },
+    {
+      "full_name": "jeanrrf/sentinnell-workspace-site",
+      "name": "sentinnell-workspace-site",
+      "type": "github",
+      "default_branch": "main",
+      "description": "SENTINNELL IA Workspace - Site institucional com painel admin",
+      "monitor": true,
+      "local_path": "D:\\sentinnell-workspace-site"
     }
   ],
   "settings": {
